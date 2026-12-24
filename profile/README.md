@@ -1,47 +1,59 @@
 # deltavram-org
 
-**Zero-JVM Delta Lake to GPU VRAM streaming, sub-1-bit Triton inference kernels, and Databricks Lakehouse telemetry.**
+**Zero-JVM Delta Lake to GPU VRAM streaming, sub-1-bit Triton compression, and decoupled Databricks Lakehouse orchestration.**
 
-We build hardware-verified data-to-silicon pipelines that eliminate JVM and serialization bottlenecks between Delta Lake storage and CUDA GPUs.
+`deltavram-org` builds a modular three-repository stack for training, compressing, incrementally scoring, and monitoring ML models directly against Delta Lake tables—engineered to run deterministically on both consumer GPUs (4 GB VRAM) and Azure Databricks clusters.
+
+```mermaid
+flowchart LR
+    DL["Delta Lake Feature Tables<br/>(Local / abfss:// / s3:// / Unity Catalog)"] --> DV["deltavram (v0.2.0)<br/>Zero-JVM Pinned Ring Buffer + DLPack Loader + CLI"]
+    DV <--> SR["subbit-runtime (v0.4.0)<br/>Sub-1-Bit SVD Packing + Fused Split-K Triton Kernels"]
+    DV --> OUT["Delta Predictions + DLQ + Lineage<br/>(Atomic MERGE + SHA-256 Manifest)"]
+    DV --> TEL["JSONL Telemetry<br/>(Throughput, VRAM, Wattage, Joules, DLQ Rate)"]
+    SR --> TEL
+    TEL --> DBX["subbit-databricks (v0.2.0)<br/>Auto Loader Medallion ETL + Decoupled CPU/GPU DAB"]
+    DBX --> GOLD["Gold Analytics Tables<br/>(gold_deltavram_run_summary, gold_ptq_pareto, gold_kernel_regressions)"]
+```
 
 ---
 
 ## Repositories
 
-| Repository | Purpose | Core Stack |
+| Repository | Release | Role |
 |---|---|---|
-| [**`deltavram`**](https://github.com/deltavram-org/deltavram) | Zero-JVM Delta Lake -> GPU VRAM streaming engine, Change Data Feed (`load_cdf`) + atomic `MERGE`, and PyTorch/DLPack DataLoader with DDP sharding & OOM guard | Rust `deltalake`, Apache Arrow, PyTorch CUDA, DLPack |
-| [**`subbit-runtime`**](https://github.com/deltavram-org/subbit-runtime) | Sub-1-bit LLM weight compression (`FactorizedBinaryLinear`, SVD/LittleBit/NanoQuant) and fused OpenAI Triton GPU inference kernels | PyTorch, OpenAI Triton, CUDA |
-| [**`subbit-databricks`**](https://github.com/deltavram-org/subbit-databricks) | Azure Databricks Auto Loader Medallion ETL, Databricks Asset Bundles (DAB) deployment, and PySpark `mapInArrow` reference baselines | Azure Databricks, PySpark, Delta Lake, DAB |
+| [**`deltavram`**](https://github.com/deltavram-org/deltavram) | `v0.2.0` | Zero-JVM Delta Lake → VRAM streaming engine (`PinnedVRAMRingBuffer`), PyTorch/DLPack DataLoader (`DeltaVRAMLoader`), and unified `init-config` / `train` / `score` / `status` CLI with SHA-256 manifests, CDF auto-bootstrap, DLQ quarantine, and Deletion Vector / Column Mapping support. |
+| [**`subbit-runtime`**](https://github.com/deltavram-org/subbit-runtime) | `v0.4.0` | Sub-1-bit model compression (`FactorizedBinaryLinear`, `LatentKVCache`), CPU-offloaded Hessian PTQ + top-K KL distillation inside 4 GB VRAM, and fused Split-K OpenAI Triton GPU inference kernels with CUDA Graph decode. |
+| [**`subbit-databricks`**](https://github.com/deltavram-org/subbit-databricks) | `v0.2.0` | Azure Databricks companion package providing Auto Loader Bronze → Silver → Gold Medallion ETL (`subbit-dbx-etl`), a PySpark `mapInArrow` GPU scoring conduit, and a decoupled CPU/GPU Databricks Asset Bundle (`databricks.yml`). |
 
 ---
 
-## End-to-End Architecture
+## Verified Hardware Benchmarks (RTX 3050 Laptop GPU, 4 GB VRAM)
 
-```text
-Delta Lake (Parquet / CDF / Deletion Vectors)
-        │
-        ▼  deltavram (Rust deltalake + Arrow prefetch + pinned K-slot VRAM ring buffer)
-GPU VRAM (Zero-copy DLPack tensors, overlapped copy_stream + compute_stream)
-        │
-        ▼  subbit-runtime (Fused Triton sub-1-bit inference / PyTorch training)
-NVML Energy & Throughput JSONL Telemetry + Atomic Delta MERGE Sink
-        │
-        ▼  subbit-databricks (Auto Loader Bronze -> Silver -> Gold Lakehouse)
+All numbers below are reproducible locally via the benchmark suites included in each repository (WSL2 Ubuntu 24.04, Python 3.12, PySpark 4.1.4, Delta Lake 4.4.1):
+
+- **Zero-JVM Streaming Throughput (`deltavram`):** **293,377 rows/s** warm on 50k × 512-d FP32 (`1.64x` faster than naive `deltalake`, **6.57x** faster than warm PySpark `mapInArrow`, **160.47x** faster than cold PySpark + JVM).
+- **Constant-VRAM Incremental Scoring (`deltavram` + `subbit-runtime`):** On a 200,000-row × 512-d closed-loop benchmark, peak scoring VRAM stayed identical across 200k-row snapshots and 25k-row CDF updates (**33.70 MB** FP16 / **49.59 MB** `subbit`). Incremental CDF (`v1..v2`) ran **~5.8x faster** (`1.71 s` vs. `10.16 s`) using **~13.4x less energy** (`8.50 J` vs. `114.27 J`), quarantining 100% of injected NaN/Inf rows (`50/50`) to DLQ.
+- **Sub-1-Bit Weight & KV Compression (`subbit-runtime`):** **61.38x** smaller `.safetensors` artifact in the E2E MLP benchmark (`2,056.30 KB` → `33.50 KB`); **0.4472 BPW** (`35.78x` linear compression, `591.82 MB` VRAM) on `Qwen/Qwen2.5-1.5B-Instruct`; **0.2093 BPW** (`76.46x` weight compression, `8.0x` Latent KV compression, `168.8 tok/s` CUDA Graph decode).
+
+---
+
+## Quick Install
+
+Install pinned release wheels directly:
+
+```bash
+# Core zero-JVM Delta -> GPU engine & CLI
+pip install [https://github.com/deltavram-org/deltavram/releases/download/v0.2.0/deltavram-0.2.0-py3-none-any.whl](https://github.com/deltavram-org/deltavram/releases/download/v0.2.0/deltavram-0.2.0-py3-none-any.whl)
+
+# Sub-1-bit Triton kernels (optional compression backend)
+pip install "subbit-runtime @ git+[https://github.com/deltavram-org/subbit-runtime.git@v0.4.0](https://github.com/deltavram-org/subbit-runtime.git@v0.4.0)"
+
+# Databricks Auto Loader Medallion ETL & Asset Bundle companion
+pip install [https://github.com/deltavram-org/subbit-databricks/releases/download/v0.2.0/subbit_databricks-0.2.0-py3-none-any.whl](https://github.com/deltavram-org/subbit-databricks/releases/download/v0.2.0/subbit_databricks-0.2.0-py3-none-any.whl)
 ```
 
 ---
 
-## Hardware-Verified Benchmarks (RTX 3050, 4 GB VRAM)
+## License
 
-Measured via `deltavram/benchmarks/bench_viability.py` on 50,000 rows x 512-d FP32 (`102.4 MB`) -> FP16 MLP (`512 -> 1024 -> 128`):
-
-| Pipeline | Wall Time | Throughput | Speedup vs. Naive |
-|---|---:|---:|---:|
-| **`deltavram` (Warm Reusable Ring)** | **170.43 ms** | **293,377 rows/s** | **1.64x** |
-| Naive `deltalake` + PyTorch sync | 278.75 ms | 179,372 rows/s | 1.00x |
-| PySpark `mapInArrow` (Warm) | 1,120.31 ms | 44,630 rows/s | 6.57x slower than `deltavram` |
-| PySpark `mapInArrow` (Cold + JVM) | 27,348.97 ms | 1,828 rows/s | 160.47x slower than `deltavram` |
-
-- **Incremental CDF + Atomic `MERGE`:** `1.94x` faster than full-table rescoring (`250.14 ms` vs. `485.16 ms`) on 1,000 inserts + 200 updates.
-- **Constant VRAM Footprint:** `1.05 MB` peak VRAM allocated across 10,000 rows in `DeltaVRAMLoader`.
+All repositories under `deltavram-org` are released under the **MIT License**.
