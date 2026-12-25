@@ -6,13 +6,21 @@
 
 ```mermaid
 flowchart LR
-    DL["Delta Lake Feature Tables<br/>(Local / abfss:// / s3:// / Unity Catalog)"] --> DV["deltavram (v0.2.0)<br/>Zero-JVM Pinned Ring Buffer + DLPack Loader + CLI"]
-    DV <--> SR["subbit-runtime (v0.4.0)<br/>Sub-1-Bit SVD Packing + Fused Split-K Triton Kernels"]
-    DV --> OUT["Delta Predictions + DLQ + Lineage<br/>(Atomic MERGE + SHA-256 Manifest)"]
-    DV --> TEL["JSONL Telemetry<br/>(Throughput, VRAM, Wattage, Joules, DLQ Rate)"]
+    DL["Delta Lake Feature Tables<br/>Local · abfss:// · s3:// · Unity Catalog"]
+    DV["deltavram (v0.2.0)<br/>Zero-JVM Ring Buffer<br/>DLPack Loader + CLI"]
+    SR["subbit-runtime (v0.4.0)<br/>Sub-1-Bit SVD Packing<br/>Fused Split-K Triton Kernels"]
+    TEL["JSONL Telemetry<br/>Throughput · VRAM · Wattage<br/>Joules · DLQ Rate"]
+    DBX["subbit-databricks (v0.2.0)<br/>Auto Loader Medallion ETL<br/>Decoupled CPU/GPU DAB"]
+    GOLD["Gold Analytics Tables<br/>gold_deltavram_run_summary<br/>gold_ptq_pareto · gold_kernel_regressions"]
+    OUT["Delta Predictions + DLQ<br/>Atomic MERGE + Lineage<br/>SHA-256 Manifest"]
+
+    DL --> DV
+    DV <--> SR
     SR --> TEL
-    TEL --> DBX["subbit-databricks (v0.2.0)<br/>Auto Loader Medallion ETL + Decoupled CPU/GPU DAB"]
-    DBX --> GOLD["Gold Analytics Tables<br/>(gold_deltavram_run_summary, gold_ptq_pareto, gold_kernel_regressions)"]
+    DV --> TEL
+    TEL --> DBX
+    DBX --> GOLD
+    DV --> OUT
 ```
 
 ---
