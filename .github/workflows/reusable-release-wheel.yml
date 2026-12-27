@@ -4,7 +4,6 @@ on:
   workflow_call:
     inputs:
       python-version:
-        description: "Python version used to build the wheel"
         required: false
         type: string
         default: "3.12"
@@ -14,37 +13,28 @@ permissions:
 
 jobs:
   release:
-    name: Build & Publish Wheel Release
+    name: Build & Publish Release
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout tag
-        uses: actions/checkout@v4
-
-      - name: Set up Python ${{ inputs.python-version }}
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ inputs.python-version }}
-
-      - name: Build wheel and verify version matches tag
+      - name: Build and verify dists
         shell: bash
         run: |
-          python -m pip install --upgrade pip build
-          rm -rf dist
-          python -m build --wheel
-          ls -lh dist/*.whl
-
-          TAG_VERSION="${GITHUB_REF_NAME#v}"
-          if ! ls dist/*-"${TAG_VERSION}"-*.whl >/dev/null 2>&1; then
-            echo "::error::Tag ${GITHUB_REF_NAME} does not match built wheel version in dist/"
-            exit 1
-          fi
-
-      - name: Create GitHub Release with wheel asset
+          python -m pip install --upgrade pip build twine
+          rm -rf dist && python -m build && twine check dist/*
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          ls dist/*-"${TAG_VER}"-*.whl >/dev/null 2>&1 || { echo "::error::Tag ${GITHUB_REF_NAME} mismatches dist/"; exit 1; }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: python-package-distributions
+          path: dist/
+      - name: Create GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          REPO_NAME="${GITHUB_REPOSITORY##*/}"
-          gh release create "${GITHUB_REF_NAME}" dist/*.whl \
-            --title "${REPO_NAME} ${GITHUB_REF_NAME}" \
-            --generate-notes
+          REPO="${GITHUB_REPOSITORY##*/}"
+          gh release create "${GITHUB_REF_NAME}" dist/* --title "${REPO} ${GITHUB_REF_NAME}" --generate-notes
